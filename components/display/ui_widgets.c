@@ -33,11 +33,21 @@ lv_obj_t *ui_make_list(lv_obj_t *parent, int32_t w, int32_t h)
     return list;
 }
 
-lv_obj_t *ui_make_list_row(lv_obj_t *list)
+lv_obj_t *ui_make_list_row(lv_obj_t *list, const char *title, const char *subtitle)
 {
     lv_obj_t *row = lv_button_create(list);
     ui_theme_style_list_row(row);
     lv_obj_set_size(row, LV_PCT(100), LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(row, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(row, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER);
+
+    lv_obj_t *t = lv_label_create(row);
+    lv_label_set_text(t, title);
+    if (subtitle) {
+        lv_obj_t *s = lv_label_create(row);
+        lv_label_set_text(s, subtitle);
+        ui_theme_style_list_row_subtitle(s);
+    }
     return row;
 }
 

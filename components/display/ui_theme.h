@@ -16,6 +16,7 @@ void ui_theme_init(lv_display_t *disp);
  * button. Use ui_make_list() / ui_make_list_row() rather than calling these. */
 void ui_theme_style_list(lv_obj_t *obj);
 void ui_theme_style_list_row(lv_obj_t *obj);
+void ui_theme_style_list_row_subtitle(lv_obj_t *obj);
 
 #ifdef __cplusplus
 }

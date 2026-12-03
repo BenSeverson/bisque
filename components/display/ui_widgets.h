@@ -28,11 +28,12 @@ lv_obj_t *ui_make_button(lv_obj_t *parent, int32_t w, int32_t h, const char *tex
 lv_obj_t *ui_make_list(lv_obj_t *parent, int32_t w, int32_t h);
 
 /* Focusable full-width row appended to a ui_make_list() list, with the list-row
- * colors and the warm-accent focused state. Content-height and childless: the
- * caller lays out its own labels (set a flex flow on it for more than one).
- * Joins the default input group and scrolls into view on focus, like any
- * lv_button. Replaces the deprecated lv_list_add_button(). */
-lv_obj_t *ui_make_list_row(lv_obj_t *list);
+ * colors and the warm-accent focused state: a title line and, if subtitle is
+ * non-NULL, a dimmed secondary line under it. Both inherit the row's text
+ * color, so they stay legible when the row is focused. Joins the default input
+ * group and scrolls into view on focus, like any lv_button. Replaces the
+ * deprecated lv_list_add_button(). */
+lv_obj_t *ui_make_list_row(lv_obj_t *list, const char *title, const char *subtitle);
 
 /* 1px horizontal hairline filled with UI_COLOR_BORDER. */
 lv_obj_t *ui_make_separator(lv_obj_t *parent, int32_t w);

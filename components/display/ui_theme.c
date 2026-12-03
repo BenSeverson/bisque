@@ -23,6 +23,7 @@ static lv_style_t s_button_focused;
 static lv_style_t s_list;
 static lv_style_t s_list_row;
 static lv_style_t s_list_row_focused;
+static lv_style_t s_list_row_subtitle;
 #if LV_USE_CHART
 static lv_style_t s_chart;
 static lv_style_t s_chart_grid;
@@ -71,16 +72,27 @@ static void styles_init(void)
     lv_style_set_border_width(&s_list, 1);
     lv_style_set_radius(&s_list, 4);
     lv_style_set_pad_all(&s_list, 4);
+    lv_style_set_pad_row(&s_list, 4);
 
     lv_style_init(&s_list_row);
     lv_style_set_bg_color(&s_list_row, UI_COLOR_SURFACE_2);
     lv_style_set_bg_opa(&s_list_row, LV_OPA_COVER);
     lv_style_set_text_color(&s_list_row, UI_COLOR_TEXT);
     lv_style_set_text_font(&s_list_row, UI_FONT_SMALL);
+    lv_style_set_pad_hor(&s_list_row, 12);
+    lv_style_set_pad_ver(&s_list_row, 6);
 
     lv_style_init(&s_list_row_focused);
     lv_style_set_bg_color(&s_list_row_focused, UI_COLOR_HEATING);
     lv_style_set_text_color(&s_list_row_focused, UI_COLOR_ON_ACCENT);
+
+    /* A row's secondary line dims by opacity, not by color, so it keeps
+     * inheriting the row's text color: UI_COLOR_TEXT_DIM-ish on the resting
+     * row, and dark-on-orange (not gray-on-orange) on the focused one. A label
+     * never enters the focused state itself, so a focused-state color on it
+     * could not follow the row. */
+    lv_style_init(&s_list_row_subtitle);
+    lv_style_set_text_opa(&s_list_row_subtitle, LV_OPA_70);
 
 #if LV_USE_CHART
     lv_style_init(&s_chart);
@@ -155,6 +167,11 @@ void ui_theme_style_list_row(lv_obj_t *obj)
     lv_obj_remove_style_all(obj);
     lv_obj_add_style(obj, &s_list_row, 0);
     lv_obj_add_style(obj, &s_list_row_focused, LV_STATE_FOCUSED);
+}
+
+void ui_theme_style_list_row_subtitle(lv_obj_t *obj)
+{
+    lv_obj_add_style(obj, &s_list_row_subtitle, 0);
 }
 
 void ui_theme_init(lv_display_t *disp)

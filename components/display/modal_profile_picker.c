@@ -135,8 +135,10 @@ static void picker_builder(lv_obj_t *root, void *ctx)
     lv_obj_t *title = ui_make_label(root, UI_FONT_MEDIUM, UI_COLOR_TEXT, "Select a profile");
     lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 16);
 
-    lv_obj_t *list = ui_make_list(root, UI_LCD_W - 32, 160);
-    lv_obj_align(list, LV_ALIGN_TOP_MID, 0, 50);
+    /* The 40 px title line ends at y=56 and Cancel starts at y=260; the list
+     * keeps clear of both. */
+    lv_obj_t *list = ui_make_list(root, UI_LCD_W - 32, 184);
+    lv_obj_align(list, LV_ALIGN_TOP_MID, 0, 64);
 
     for (int i = 0; i < s_profile_count; i++) {
         firing_profile_t p;
@@ -149,16 +151,7 @@ static void picker_builder(lv_obj_t *root, void *ctx)
         snprintf(subtitle, sizeof(subtitle), "%.0f%s   ~%s", (double)ui_temp_value(p.max_temp), ui_temp_suffix(),
                  dur_buf);
 
-        lv_obj_t *btn = ui_make_list_row(list);
-        lv_obj_set_flex_flow(btn, LV_FLEX_FLOW_COLUMN);
-        lv_obj_set_flex_align(btn, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER);
-
-        lv_obj_t *name = lv_label_create(btn);
-        lv_label_set_text(name, p.name);
-
-        lv_obj_t *sub = lv_label_create(btn);
-        lv_label_set_text(sub, subtitle);
-        lv_obj_set_style_text_color(sub, UI_COLOR_TEXT_DIM, 0);
+        lv_obj_t *btn = ui_make_list_row(list, p.name, subtitle);
 
         /* user_data points into s_profile_ids, which has static lifetime — safe to dereference later. */
         lv_obj_add_event_cb(btn, on_profile_clicked, LV_EVENT_CLICKED, s_profile_ids[i]);
