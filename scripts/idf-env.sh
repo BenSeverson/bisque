@@ -17,12 +17,20 @@
 # lexical order rather than dropping every candidate if some minimal
 # environment lacks it. Note that ESP-IDF's own export.sh calls `sort -V` and
 # exits without it, so this fallback only ever buys discovery, not a build.
+#
+# Every candidate ends in /esp-idf, and that suffix is stripped for the sort
+# and put back after. Sorting the full paths compares ".../v6.1/esp-idf" with
+# ".../v6.1.1/esp-idf" at the character after "v6.1" — "/" against "." — and
+# "/" sorts higher, so the older release won whenever a patch release sat
+# beside its .0 (v6.1 was chosen over v6.1.1).
 _idf_vsort() {
-    if printf 'v1\n' | sort -V >/dev/null 2>&1; then
-        sort -V -r
-    else
-        sort -r
-    fi
+    sed 's#/esp-idf$##' | {
+        if printf 'v1\n' | sort -V >/dev/null 2>&1; then
+            sort -V -r
+        else
+            sort -r
+        fi
+    } | sed 's#$#/esp-idf#'
 }
 
 # export.sh exports these three together, so their presence is what actually
