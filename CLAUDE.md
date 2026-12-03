@@ -88,6 +88,8 @@ Builds the LVGL UI against SDL2 on the host and renders each scene, diffing it a
 
 **Captures come from an offscreen SDL render target, never the window back buffer.** LVGL's SDL driver presents at the end of every flush, and a presented back buffer is invalidated by definition — `SDL_RenderReadPixels` on it returns a recycled swapchain image (two presents stale on macOS/Metal), which made `--diff` compare each scene against the wrong baseline (#196). `read_current_pixels()` in `simulator/main.c` binds its own render target instead. `--diff` and `--screenshot` both run `capture_self_test()` first, which draws two known full-screen colours and asserts each capture returns the colour just drawn, so a regression of that class fails with one line naming the harness instead of 15 bogus scene diffs.
 
+`init_lvgl_sdl()` installs the device theme with `ui_theme_init()`, exactly as `display_init.c` does. Until 2026-12 it did not, so every baseline (and README screenshot) showed LVGL's stock theme rather than what the LCD draws; anything display-side that `display_init.c` sets up has to be mirrored there too.
+
 ESP-IDF calls are stubbed in `simulator/mock_esp.c`, and the simulator has its own `simulator/lv_conf.h` — LVGL config changes must be mirrored there or the sim silently diverges from the device.
 
 ## iOS App

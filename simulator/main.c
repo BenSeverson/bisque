@@ -30,6 +30,7 @@
 #include "dashboard.h"
 #include "modal.h"
 #include "modal_profile_picker.h"
+#include "ui_theme.h"
 #include "modal_action_menu.h"
 #include "splash.h"
 #include "ui_common.h"
@@ -424,6 +425,7 @@ static lv_display_t *init_lvgl_sdl(void)
     lv_init();
     lv_display_t *disp = lv_sdl_window_create(APP_LCD_H_RES, APP_LCD_V_RES);
     lv_sdl_window_set_title(disp, "Bisque Kiln Controller (LCD preview)");
+    ui_theme_init(disp); /* Mirror display_init.c, or every scene renders LVGL's default theme. */
 
     /* Mirror display_init.c: two LVGL groups, encoder indev points at the base group. */
     g_input_group = lv_group_create();
