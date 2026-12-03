@@ -23,6 +23,17 @@ lv_obj_t *ui_make_label(lv_obj_t *parent, const lv_font_t *font, lv_color_t colo
  * outline is provided automatically by the theme. */
 lv_obj_t *ui_make_button(lv_obj_t *parent, int32_t w, int32_t h, const char *text, lv_color_t bg, lv_color_t fg);
 
+/* Scrollable list: a w x h flex column on the list surface. Replaces the
+ * deprecated lv_list_create(). */
+lv_obj_t *ui_make_list(lv_obj_t *parent, int32_t w, int32_t h);
+
+/* Focusable full-width row appended to a ui_make_list() list, with the list-row
+ * colors and the warm-accent focused state. Content-height and childless: the
+ * caller lays out its own labels (set a flex flow on it for more than one).
+ * Joins the default input group and scrolls into view on focus, like any
+ * lv_button. Replaces the deprecated lv_list_add_button(). */
+lv_obj_t *ui_make_list_row(lv_obj_t *list);
+
 /* 1px horizontal hairline filled with UI_COLOR_BORDER. */
 lv_obj_t *ui_make_separator(lv_obj_t *parent, int32_t w);
 

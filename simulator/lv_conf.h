@@ -33,7 +33,7 @@
 /* Widgets: only what the UI uses */
 #define LV_USE_LABEL 1
 #define LV_USE_CHART 1
-#define LV_USE_LIST 1
+#define LV_USE_LIST 0
 #define LV_USE_BUTTONMATRIX 1
 #define LV_USE_BAR 1
 #define LV_USE_BUTTON 1

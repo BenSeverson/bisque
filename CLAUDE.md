@@ -244,9 +244,9 @@ Anything new under `www/` that should be gzipped needs adding to the `find` in
 - Color depth: 16-bit, `LV_COLOR_16_SWAP=y`
 - Memory pool: 24KB (`CONFIG_LV_MEM_SIZE=24576`, in bytes, in `sdkconfig.defaults` — the old `_KILOBYTES` option is deprecated in LVGL 9.6 and warns under `-Werror`)
 - Fonts enabled: Montserrat 24, 36, 48 (default: 24)
-- Widgets in use: label, chart, list, buttonmatrix, obj (containers/dots)
+- Widgets in use: label, chart, button, buttonmatrix, obj (containers/dots). `lv_list` is deprecated in LVGL 9.6 and compiled out (`LV_USE_LIST=n`): a list is `ui_make_list()` (an `lv_obj` flex column) holding `ui_make_list_row()` buttons.
 - Layout: mostly absolute positioning via `lv_obj_set_pos()`/`lv_obj_align()`. Flex (`LV_USE_FLEX`) is enabled and used by `modal_profile_picker.c` to stack each list row's name+subtitle; grid is compiled out.
-- Theme: a custom theme registered via `lv_display_set_theme()`. Source: `components/display/ui_theme.c`. It applies shared `lv_style_t` defaults by widget class — screen baseline (white bg, black text, base font), plain panels (transparent + chrome-free), buttons (radius + bg_opa + focused outline), lists and list buttons (with focused state), and chart parts (frame + grid + items + indicator). Tweak the styles there to retune the whole UI.
+- Theme: a custom theme registered via `lv_display_set_theme()`. Source: `components/display/ui_theme.c`. It applies shared `lv_style_t` defaults by widget class — screen baseline (white bg, black text, base font), plain panels (transparent + chrome-free), buttons (radius + bg_opa + focused outline), chart parts (frame + grid + items + indicator). Lists are the exception: a list and its rows are a plain `lv_obj` and `lv_button`, so `apply_cb` cannot tell them apart from other panels and buttons, and `ui_make_list()`/`ui_make_list_row()` apply the list styles themselves via `ui_theme_style_list*()`. Tweak the styles there to retune the whole UI.
 
 ### Design Tokens (defined in `components/display/ui_common.h`)
 

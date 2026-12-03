@@ -12,18 +12,17 @@ static lv_theme_t *s_theme = NULL;
  *   s_screen          → top-level screens (parent == NULL)
  *   s_panel           → plain lv_obj containers (chrome-free div)
  *   s_button*         → lv_button base + focused state
- *   s_list*           → lv_list and lv_list_button + focused state
+ *   s_list*           → list container + rows, applied by ui_theme_style_list*()
+ *                       (no widget class to key on since lv_list was deprecated)
  *   s_chart*          → lv_chart main/grid/items/indicator parts
  */
 static lv_style_t s_screen;
 static lv_style_t s_panel;
 static lv_style_t s_button;
 static lv_style_t s_button_focused;
-#if LV_USE_LIST
 static lv_style_t s_list;
-static lv_style_t s_list_button;
-static lv_style_t s_list_button_focused;
-#endif
+static lv_style_t s_list_row;
+static lv_style_t s_list_row_focused;
 #if LV_USE_CHART
 static lv_style_t s_chart;
 static lv_style_t s_chart_grid;
@@ -65,7 +64,6 @@ static void styles_init(void)
     lv_style_set_outline_width(&s_button_focused, 3);
     lv_style_set_outline_pad(&s_button_focused, 2);
 
-#if LV_USE_LIST
     lv_style_init(&s_list);
     lv_style_set_bg_color(&s_list, UI_COLOR_SURFACE_1);
     lv_style_set_bg_opa(&s_list, LV_OPA_COVER);
@@ -74,16 +72,15 @@ static void styles_init(void)
     lv_style_set_radius(&s_list, 4);
     lv_style_set_pad_all(&s_list, 4);
 
-    lv_style_init(&s_list_button);
-    lv_style_set_bg_color(&s_list_button, UI_COLOR_SURFACE_2);
-    lv_style_set_bg_opa(&s_list_button, LV_OPA_COVER);
-    lv_style_set_text_color(&s_list_button, UI_COLOR_TEXT);
-    lv_style_set_text_font(&s_list_button, UI_FONT_SMALL);
+    lv_style_init(&s_list_row);
+    lv_style_set_bg_color(&s_list_row, UI_COLOR_SURFACE_2);
+    lv_style_set_bg_opa(&s_list_row, LV_OPA_COVER);
+    lv_style_set_text_color(&s_list_row, UI_COLOR_TEXT);
+    lv_style_set_text_font(&s_list_row, UI_FONT_SMALL);
 
-    lv_style_init(&s_list_button_focused);
-    lv_style_set_bg_color(&s_list_button_focused, UI_COLOR_HEATING);
-    lv_style_set_text_color(&s_list_button_focused, UI_COLOR_ON_ACCENT);
-#endif
+    lv_style_init(&s_list_row_focused);
+    lv_style_set_bg_color(&s_list_row_focused, UI_COLOR_HEATING);
+    lv_style_set_text_color(&s_list_row_focused, UI_COLOR_ON_ACCENT);
 
 #if LV_USE_CHART
     lv_style_init(&s_chart);
@@ -128,17 +125,6 @@ static void apply_cb(lv_theme_t *th, lv_obj_t *obj)
         return;
     }
 #endif
-#if LV_USE_LIST
-    if (lv_obj_check_type(obj, &lv_list_class)) {
-        lv_obj_add_style(obj, &s_list, 0);
-        return;
-    }
-    if (lv_obj_check_type(obj, &lv_list_button_class)) {
-        lv_obj_add_style(obj, &s_list_button, 0);
-        lv_obj_add_style(obj, &s_list_button_focused, LV_STATE_FOCUSED);
-        return;
-    }
-#endif
 #if LV_USE_CHART
     if (lv_obj_check_type(obj, &lv_chart_class)) {
         lv_obj_add_style(obj, &s_chart, 0);
@@ -151,6 +137,24 @@ static void apply_cb(lv_theme_t *th, lv_obj_t *obj)
     /* lv_label, lv_image, lv_buttonmatrix etc. inherit text/font from the screen
      * style. No explicit theme entry needed yet; add one if a class needs its own
      * defaults later. */
+}
+
+void ui_theme_style_list(lv_obj_t *obj)
+{
+    /* Drop the s_panel the theme gave this lv_obj so the list paints exactly
+     * s_list, as the old lv_list_class did. */
+    lv_obj_remove_style_all(obj);
+    lv_obj_add_style(obj, &s_list, 0);
+}
+
+void ui_theme_style_list_row(lv_obj_t *obj)
+{
+    /* Rows are lv_buttons, so the theme has already given them s_button's
+     * radius and focus outline. List rows never had those (lv_list_button was
+     * its own class); replace them with the row styles. */
+    lv_obj_remove_style_all(obj);
+    lv_obj_add_style(obj, &s_list_row, 0);
+    lv_obj_add_style(obj, &s_list_row_focused, LV_STATE_FOCUSED);
 }
 
 void ui_theme_init(lv_display_t *disp)

@@ -99,7 +99,7 @@ CONFIG_LV_DRAW_SW_SUPPORT_L8=n
 CONFIG_LV_DRAW_SW_SUPPORT_AL88=n
 CONFIG_LV_DRAW_SW_SUPPORT_A8=n
 CONFIG_LV_DRAW_SW_SUPPORT_I1=n
-# Right-sized for the small widget set (label, button, list, chart, image, modal
+# Right-sized for the small widget set (label, button, chart, image, modal
 # containers). If LV_USE_ASSERT_MALLOC trips, bump back to 32.
 CONFIG_LV_MEM_SIZE=24576
 CONFIG_LV_FONT_MONTSERRAT_14=n
@@ -108,7 +108,7 @@ CONFIG_LV_FONT_MONTSERRAT_36=y
 CONFIG_LV_FONT_MONTSERRAT_48=y
 CONFIG_LV_FONT_DEFAULT_MONTSERRAT_24=y
 CONFIG_LV_USE_CHART=y
-CONFIG_LV_USE_LIST=y
+CONFIG_LV_USE_LIST=n
 CONFIG_LV_USE_LABEL=y
 # Read-only UI: no text selection, and no label long enough to need scroll hints.
 CONFIG_LV_LABEL_TEXT_SELECTION=n
