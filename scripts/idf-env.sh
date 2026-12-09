@@ -19,10 +19,13 @@
 # exits without it, so this fallback only ever buys discovery, not a build.
 #
 # Every candidate ends in /esp-idf, and that suffix is stripped for the sort
-# and put back after. Sorting the full paths compares ".../v6.1/esp-idf" with
+# and put back after. The versions named below are the pair that exposed the
+# bug, quoted so the comparison is legible; they are examples, not pins, and a
+# toolchain bump must leave them alone. idf-pin-example:start
+# Sorting the full paths compares ".../v6.1/esp-idf" with
 # ".../v6.1.1/esp-idf" at the character after "v6.1" — "/" against "." — and
 # "/" sorts higher, so the older release won whenever a patch release sat
-# beside its .0 (v6.1 was chosen over v6.1.1).
+# beside its .0 (v6.1 was chosen over v6.1.1). idf-pin-example:end
 _idf_vsort() {
     sed 's#/esp-idf$##' | {
         if printf 'v1\n' | sort -V >/dev/null 2>&1; then
