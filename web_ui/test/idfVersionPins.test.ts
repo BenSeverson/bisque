@@ -39,6 +39,39 @@ const CANONICAL_PATTERN = /esp_idf_version:\s*(v\d+\.\d+(?:\.\d+)?)/;
  */
 const EXCLUDED = [/^docs\/superpowers\//];
 
+/**
+ * Live code occasionally has to *name* a version to explain itself: the sort
+ * comment in scripts/idf-env.sh quotes the exact minor/patch pair of paths that
+ * exposed the bug it describes, and a bump that rewrote them would turn the
+ * explanation into nonsense. Such a mention is an illustration, not a pin —
+ * Renovate must not match it, and this scan must not demand that it does.
+ *
+ * (Hence no version literal anywhere in this comment: the scan would see one.)
+ *
+ * Deliberately a span rather than a whole-file entry in EXCLUDED above: a file
+ * can hold both kinds, and idf-env.sh does (its get-started URL *is* a real pin
+ * and is tracked). Excluding the file would hide that pin and defeat the test.
+ */
+const IGNORE_START = "idf-pin-example:start";
+const IGNORE_END = "idf-pin-example:end";
+
+/** Character ranges of the ignore spans in a file, as [start, end) offsets. */
+function ignoredSpans(content: string): [number, number][] {
+  const spans: [number, number][] = [];
+  let from = 0;
+  for (;;) {
+    const open = content.indexOf(IGNORE_START, from);
+    if (open === -1) break;
+    const close = content.indexOf(IGNORE_END, open + IGNORE_START.length);
+    if (close === -1) {
+      throw new Error(`unclosed ${IGNORE_START} (no ${IGNORE_END} after offset ${open})`);
+    }
+    spans.push([open, close + IGNORE_END.length]);
+    from = close + IGNORE_END.length;
+  }
+  return spans;
+}
+
 interface CustomManager {
   customType: string;
   managerFilePatterns: string[];
@@ -113,7 +146,12 @@ function findPins(file: string): Pin[] {
   // every unrelated vX.Y.Z on the same line of history — an actions/cache pin
   // comment, say — so a hit that continues with `.<digit>` is not this version.
   const pins: Pin[] = [];
+  const ignored = ignoredSpans(content);
   for (let at = content.indexOf(canonicalVersion); at !== -1;) {
+    if (ignored.some(([from, to]) => at >= from && at < to)) {
+      at = content.indexOf(canonicalVersion, at + canonicalVersion.length);
+      continue;
+    }
     const tail = content.slice(at + canonicalVersion.length, at + canonicalVersion.length + 2);
     if (/^\.\d/.test(tail)) {
       at = content.indexOf(canonicalVersion, at + canonicalVersion.length);
