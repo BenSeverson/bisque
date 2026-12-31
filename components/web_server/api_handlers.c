@@ -1,5 +1,6 @@
 #include "web_server.h"
 #include "api_json.h"
+#include "profile_json.h"
 #include "auth_helpers.h"
 #include "firing_engine.h"
 #include "firing_types.h"
@@ -243,111 +244,6 @@ static esp_err_t send_json(httpd_req_t *req, cJSON *root)
     return ESP_OK;
 }
 
-/* ── Profile parsing helper (inverse of build_profile_json) ──────────── */
-
-static bool profile_from_json(cJSON *root, firing_profile_t *out)
-{
-    memset(out, 0, sizeof(*out));
-
-    cJSON *j;
-    j = cJSON_GetObjectItem(root, "id");
-    if (j && j->valuestring) {
-        strncpy(out->id, j->valuestring, FIRING_ID_LEN - 1);
-    }
-    j = cJSON_GetObjectItem(root, "name");
-    if (j && j->valuestring) {
-        strncpy(out->name, j->valuestring, FIRING_NAME_LEN - 1);
-    }
-    j = cJSON_GetObjectItem(root, "description");
-    if (j && j->valuestring) {
-        strncpy(out->description, j->valuestring, FIRING_DESC_LEN - 1);
-    }
-    j = cJSON_GetObjectItem(root, "maxTemp");
-    if (j) {
-        out->max_temp = (float)j->valuedouble;
-    }
-    j = cJSON_GetObjectItem(root, "estimatedDuration");
-    if (j) {
-        out->estimated_duration = (uint32_t)j->valuedouble;
-    }
-
-    cJSON *segs = cJSON_GetObjectItem(root, "segments");
-    if (segs && cJSON_IsArray(segs)) {
-        int count = cJSON_GetArraySize(segs);
-        if (count > FIRING_MAX_SEGMENTS) {
-            count = FIRING_MAX_SEGMENTS;
-        }
-        out->segment_count = count;
-        for (int i = 0; i < count; i++) {
-            cJSON *seg = cJSON_GetArrayItem(segs, i);
-            j = cJSON_GetObjectItem(seg, "id");
-            if (j && j->valuestring) {
-                strncpy(out->segments[i].id, j->valuestring, FIRING_ID_LEN - 1);
-            }
-            j = cJSON_GetObjectItem(seg, "name");
-            if (j && j->valuestring) {
-                strncpy(out->segments[i].name, j->valuestring, FIRING_NAME_LEN - 1);
-            }
-            j = cJSON_GetObjectItem(seg, "rampRate");
-            if (j) {
-                out->segments[i].ramp_rate = (float)j->valuedouble;
-            }
-            j = cJSON_GetObjectItem(seg, "targetTemp");
-            if (j) {
-                out->segments[i].target_temp = (float)j->valuedouble;
-            }
-            j = cJSON_GetObjectItem(seg, "holdTime");
-            if (j) {
-                out->segments[i].hold_time = (uint16_t)j->valuedouble;
-            }
-        }
-    }
-
-    return out->id[0] != '\0';
-}
-
-/* Validate a profile is safe to fire: bounded segments, finite/in-range
-   targets and ramp rates. Writes a human-readable reason into err on
-   failure. Returns true if the profile is acceptable. */
-static bool validate_profile(const firing_profile_t *p, char *err, size_t errlen)
-{
-    if (p->segment_count == 0 || p->segment_count > FIRING_MAX_SEGMENTS) {
-        snprintf(err, errlen, "Invalid segment_count: %u", p->segment_count);
-        return false;
-    }
-    float max_safe = safety_get_max_temp();
-    if (p->max_temp > 0.0f && p->max_temp > max_safe) {
-        snprintf(err, errlen, "Profile max_temp %.0f exceeds safe limit %.0f", p->max_temp, max_safe);
-        return false;
-    }
-    for (uint8_t i = 0; i < p->segment_count; i++) {
-        const firing_segment_t *s = &p->segments[i];
-        if (!isfinite(s->target_temp) || s->target_temp <= 0.0f) {
-            snprintf(err, errlen, "Segment %u: invalid target_temp", i);
-            return false;
-        }
-        if (s->target_temp > max_safe) {
-            snprintf(err, errlen, "Segment %u target %.0f exceeds safe limit %.0f", i, s->target_temp, max_safe);
-            return false;
-        }
-        if (!isfinite(s->ramp_rate) || s->ramp_rate == 0.0f) {
-            snprintf(err, errlen, "Segment %u: invalid ramp_rate", i);
-            return false;
-        }
-    }
-    /* Ramp direction must match each segment's target relative to where it
-       begins. Segment 0's start is the (unknown-at-save-time) kiln temperature,
-       so it is skipped here via a non-finite seed and re-checked at firing
-       start; inter-segment inconsistencies are fully determined by the profile
-       and caught now. */
-    int bad_seg = firing_first_bad_ramp_sign(p, NAN);
-    if (bad_seg >= 0) {
-        snprintf(err, errlen, "Segment %d: ramp direction contradicts its target", bad_seg);
-        return false;
-    }
-    return true;
-}
-
 /* ── GET /api/v1/status ────────────────────────────── */
 
 static esp_err_t handle_get_status(httpd_req_t *req)
@@ -469,7 +365,7 @@ static esp_err_t handle_post_profile(httpd_req_t *req)
        200 OK and only fails with an opaque error when the user tries to fire
        it later. */
     char verr[96];
-    if (!validate_profile(&profile, verr, sizeof(verr))) {
+    if (!validate_profile(&profile, safety_get_max_temp(), verr, sizeof(verr))) {
         httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, verr);
         return ESP_FAIL;
     }
@@ -620,7 +516,7 @@ static esp_err_t handle_firing_start(httpd_req_t *req)
     }
 
     char err[96];
-    if (!validate_profile(&profile, err, sizeof(err))) {
+    if (!validate_profile(&profile, safety_get_max_temp(), err, sizeof(err))) {
         httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, err);
         return ESP_FAIL;
     }
@@ -937,7 +833,7 @@ static esp_err_t handle_profile_import(httpd_req_t *req)
        200 OK and only fails with an opaque error when the user tries to fire
        it later. */
     char verr[96];
-    if (!validate_profile(&profile, verr, sizeof(verr))) {
+    if (!validate_profile(&profile, safety_get_max_temp(), verr, sizeof(verr))) {
         httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, verr);
         return ESP_FAIL;
     }

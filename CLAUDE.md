@@ -26,6 +26,8 @@ Build profile: `./build.sh` builds release (`-O2`) by default. `BISQUE_PROFILE=d
 
 Web UI demo: `cd web_ui && npm run build:demo` produces a static, serverless build (`BISQUE_DEMO=true` → the `__DEMO__` flag) that bundles the in-browser kiln simulator (`web_ui/mock-server/`, shared with the dev server via the browser-safe `router.ts`/`installDemo.ts`) and is published to GitHub Pages (`https://benseverson.github.io/bisque/`) by `.github/workflows/pages.yml` on every push to `main`. The simulator is loaded via a `__DEMO__`-gated dynamic import, so it is tree-shaken out of the firmware build and flash size is unaffected. Hardware-only controls (OTA, Wi-Fi setup, relay test) are hidden in the demo. Because that import is tree-shaken out of every non-demo bundle, the ordinary `npm run build` cannot catch a break in it — CI's `lint-web` job runs `make web-demo` so a broken demo fails the PR rather than the post-merge Pages deploy.
 
+**The kiln in the demo and the mock server is the firmware.** `simulator/kiln/` links the real `firing_engine`, `pid_control`, `safety`, `cone_table` and JSON builders (over the `tests/host/stubs` ESP-IDF stand-ins) to a simulated kiln, `kiln_plant.c`, on a virtual clock. `tests/host/test_kiln_sim.c` runs it natively; `make sim-wasm` compiles it to `web_ui/mock-server/kilnWasm.generated.ts`, which is committed so web work needs no C toolchain. So firing behavior is never written in TypeScript: change the C, run `make sim-wasm`, commit the result. `web_ui/test/kilnWasm.test.ts` fails when any file in `simulator/kiln/sources.txt` has changed since. What is *not* real there: the MAX31856 driver, FreeRTOS scheduling, flash, and the HTTP handlers. `router.ts` still imitates those, and `kiln_sim_start()`/`kiln_sim_autotune_start()` repeat the checks and wording of their handlers in `api_handlers.c`.
+
 Build system: **CMake** via ESP-IDF's `idf.py`. Each `components/` subdirectory is an ESP-IDF component with its own `CMakeLists.txt`.
 
 The top-level `Makefile` is a thin dispatcher over the existing scripts and `idf.py` — `make help` lists every developer entry point (`build`, `web`, `firmware`, `sim`, `test`, `lint`, `format`, `size`, `clang-tidy`, `cppcheck`, `ci`, `clean`). CI calls the same targets, so `make ci` is the closest local approximation of the PR check.
@@ -187,6 +189,7 @@ main/               # Entry point, task creation
 web_ui/             # Frontend web dashboard (separate from LVGL UI)
 ios/Bisque/         # SwiftUI companion app (see below)
 simulator/          # Host LVGL/SDL2 build of the display UI
+simulator/kiln/     # Real firing engine + simulated kiln, for the web demo and host tests
 tests/host/         # Unity host unit tests + API fixture generator
 hardware/kicad/     # Generated KiCad project for the single-board PCB
 docs/               # Pin map, task/timer map, roadmap, screenshots

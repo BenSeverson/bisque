@@ -67,6 +67,7 @@ target_compile_options(cjson PRIVATE -Wno-unused-but-set-variable -Wno-unused-pa
 # (declared in the headers).
 add_library(host_stubs STATIC
     stubs/esp_timer.c
+    stubs/gpio_host.c
     stubs/nvs.c
     stubs/freertos_stub.c
     stubs/thermocouple_host.c
@@ -165,6 +166,29 @@ target_include_directories(test_api_json PRIVATE
     ${ROOT}/components/thermocouple/include
     ${ROOT}/components/ota/include
     stubs)
+
+# kiln_sim — the real firing engine, PID and safety.c against a simulated kiln:
+# the code the web demo runs as WebAssembly (simulator/kiln/). It defines the
+# thermocouple, history and OTA symbols itself and links the real safety.c, so
+# host_stubs contributes only NVS, the clock, FreeRTOS and GPIO here.
+add_host_test(test_kiln_sim
+    SOURCES test_kiln_sim.c
+            ${ROOT}/simulator/kiln/kiln_sim.c
+            ${ROOT}/simulator/kiln/kiln_plant.c
+            ${ROOT}/components/firing_engine/firing_engine.c
+            ${ROOT}/components/firing_engine/firing_helpers.c
+            ${ROOT}/components/pid_control/pid_control.c
+            ${ROOT}/components/safety/safety.c
+            ${ROOT}/components/safety/safety_helpers.c
+            ${ROOT}/components/cone_table/cone_table.c
+            ${ROOT}/components/web_server/api_json.c
+            ${ROOT}/components/web_server/profile_json.c)
+target_link_libraries(test_kiln_sim PRIVATE cjson)
+# shims first: its esp_log.h replaces the silent one in stubs/.
+target_include_directories(test_kiln_sim BEFORE PRIVATE
+    ${ROOT}/simulator/kiln/shims
+    ${ROOT}/simulator/kiln
+    ${ROOT}/components/web_server/include)
 
 # log_sink — the device log's ring buffer, split out of device_log.c so the
 # eviction and line-assembly rules are testable without esp_log or FreeRTOS.

@@ -28,6 +28,12 @@ void vTaskDelayUntil(TickType_t *last_wake, TickType_t increment)
     }
 }
 
+BaseType_t xTaskDelayUntil(TickType_t *last_wake, TickType_t increment)
+{
+    vTaskDelayUntil(last_wake, increment);
+    return pdTRUE;
+}
+
 /* ── mutex ─────────────────────────────────────────────────────────────── */
 
 SemaphoreHandle_t xSemaphoreCreateMutex(void)
@@ -118,6 +124,11 @@ typedef struct {
 EventGroupHandle_t xEventGroupCreate(void)
 {
     return calloc(1, sizeof(event_group_t));
+}
+
+void vEventGroupDelete(EventGroupHandle_t gh)
+{
+    free(gh);
 }
 
 EventBits_t xEventGroupSetBits(EventGroupHandle_t gh, EventBits_t bits)

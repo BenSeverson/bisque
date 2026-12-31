@@ -50,9 +50,6 @@ import { HOLD_UNTIL_SKIP } from "../../src/app/types/kiln";
 import {
   CONE_TABLE as coneTableForTests,
   dispatch,
-  PID_GAIN_MIN as mockPidGainMin,
-  PID_GAIN_MAX as mockPidGainMax,
-  PID_DEFAULT_GAINS as mockPidDefaultGains,
   OTA_CONFIRMED_MSG as mockOtaConfirmed,
   OTA_ALREADY_CONFIRMED_MSG as mockOtaAlreadyConfirmed,
 } from "../../mock-server/router";
@@ -332,8 +329,8 @@ describe.runIf(fixturesUsable)("firmware → frontend API contract", () => {
    * schema-only, so the mock could publish a different range or different
    * defaults from the firmware and every test stayed green — leaving the demo
    * validating against bounds the device rejects, or offering "restore
-   * defaults" gains it never shipped. This is a value-level comparison, so the
-   * mock constants and app_config.h's APP_PID_*_DEFAULT must move together.
+   * defaults" gains it never shipped. The mock now answers from the firmware's
+   * own builder, compiled to WebAssembly; this compares it at value level.
    */
   it("mock-server PID limits and defaults match the firmware fixture exactly", () => {
     const pid = pidResponseSchema.parse(load("pid"));
@@ -346,8 +343,9 @@ describe.runIf(fixturesUsable)("firmware → frontend API contract", () => {
     const f32 = (o: Record<string, number>) =>
       Object.fromEntries(Object.entries(o).map(([k, v]) => [k, Math.fround(v)]));
 
-    expect(f32({ min: mockPidGainMin, max: mockPidGainMax })).toEqual(f32(pid.limits));
-    expect(f32(mockPidDefaultGains)).toEqual(f32(pid.defaults));
+    const mock = pidResponseSchema.parse(dispatch("GET", "/pid", {}).json);
+    expect(f32(mock.limits)).toEqual(f32(pid.limits));
+    expect(f32(mock.defaults)).toEqual(f32(pid.defaults));
   });
 
   /**

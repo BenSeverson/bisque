@@ -27,7 +27,7 @@ CTEST       := $(shell command -v ctest 2>/dev/null || echo ctest)
 # so every idf.py/idf_tools.py call must activate first. No-op once active.
 IDF         := . ./scripts/idf-env.sh &&
 
-.PHONY: help build web web-demo gzip firmware sim sim-verify \
+.PHONY: help build web web-demo gzip firmware sim sim-verify sim-wasm \
         test test-host test-web test-ios fixtures \
         lint lint-c lint-web format \
         clang-tidy cppcheck \
@@ -79,6 +79,9 @@ sim-verify:  ## Assert dashboard state (chart history, peak temp) — no pixel d
 	$(CMAKE) -S simulator -B simulator/build
 	$(CMAKE) --build simulator/build
 	./simulator/build/bisque_sim --verify
+
+sim-wasm:  ## Rebuild the simulated kiln (real firing engine) the web demo runs
+	./scripts/build-kiln-wasm.sh
 
 ## ──────────────────────────────────────────────────────────────────────
 ## Tests

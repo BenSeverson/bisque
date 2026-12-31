@@ -525,104 +525,116 @@ float safety_get_ssr_duty(void)
     return duty;
 }
 
+/* Origin of the thermocouple fault-debounce window; see safety_supervise_begin(). */
+static int64_t s_last_valid_reading_us = 0;
+
+void safety_supervise_begin(void)
+{
+    /* Seed the fault-debounce origin at task start: this task outranks
+       temp_read_task, so the first few ticks see no reading at all and a fault
+       present at boot must still get the full grace period. */
+    s_last_valid_reading_us = esp_timer_get_time();
+
+    /* Release the SSR interlock: from here on the element has a watchdog. */
+    s_supervised = true;
+}
+
+void safety_tick(void)
+{
+    thermocouple_reading_t reading;
+    thermocouple_get_latest(&reading);
+
+    int64_t now = esp_timer_get_time();
+
+    /* Lid switch. Sampled before the thermocouple work so an open lid cuts
+       heat on this tick rather than the next one; ssr_window_apply() is what
+       actually holds the pin low, within one 100 ms window. */
+    if (s_lid_gpio >= 0) {
+        lid_state_t lid = safety_lid_debounce_step(&s_lid_debounce, lid_raw_open());
+        if (lid != s_lid_state) {
+            ESP_LOGI(TAG, "Lid %s", lid == LID_STATE_OPEN ? "opened" : "closed");
+        }
+        s_lid_state = lid;
+    }
+
+    safety_tc_state_t tc_state = safety_tc_watchdog_step(&reading, now, &s_last_valid_reading_us);
+
+    if (tc_state == SAFETY_TC_FAULT_TRIP) {
+        ESP_LOGE(TAG, "Thermocouple fault persisted >5s, emergency stop");
+        xEventGroupSetBits(s_event_group, SAFETY_BIT_TEMP_FAULT);
+        safety_emergency_stop_cause(SAFETY_TRIP_TC_FAULT);
+    } else if (tc_state == SAFETY_TC_OK) {
+        xEventGroupClearBits(s_event_group, SAFETY_BIT_TEMP_FAULT);
+
+        /* Over-temperature check. Compare the calibration-corrected
+         * temperature against the user limit — the control loop acts on the
+         * corrected value, so safety must too or a nonzero offset lets the
+         * kiln run hotter than max_safe_temp before tripping. The absolute
+         * hardware ceiling stays on the raw reading as a backstop. */
+        float max_temp, offset;
+        portENTER_CRITICAL(&s_safety_mux);
+        max_temp = s_max_safe_temp;
+        offset = s_tc_offset_c;
+        portEXIT_CRITICAL(&s_safety_mux);
+
+        float corrected = reading.temperature_c + offset;
+        if (corrected > max_temp || reading.temperature_c > APP_HARDWARE_MAX_TEMP_C) {
+            ESP_LOGE(TAG, "Over-temp: %.1f°C (corrected %.1f°C) exceeds limit %.1f°C", reading.temperature_c, corrected,
+                     max_temp);
+            safety_emergency_stop_cause(SAFETY_TRIP_OVER_TEMP);
+        }
+    }
+
+    /* Check for stale reading (no new data for >5 seconds). Skipped when the
+     * watchdog already tripped on a persistent fault this tick — a reading
+     * that is both faulted and stale would otherwise trip TC_FAULT twice.
+     * Harmless (the cause latches first-wins) but redundant (#217). */
+    if (tc_state != SAFETY_TC_FAULT_TRIP && reading.timestamp_us > 0 &&
+        (now - reading.timestamp_us) > TEMP_FAULT_TIMEOUT_US) {
+        ESP_LOGE(TAG, "No thermocouple data for >5s, emergency stop");
+        xEventGroupSetBits(s_event_group, SAFETY_BIT_TEMP_FAULT);
+        safety_emergency_stop_cause(SAFETY_TRIP_TC_FAULT);
+    }
+
+    /* Control-loop heartbeat. safety_set_ssr() runs every firing tick; if it
+     * stops while the element is commanded on, the firing task has wedged
+     * with the SSR latched. Force the output off and escalate. A stale
+     * heartbeat with the last duty at 0 (idle/paused) is harmless, so only
+     * trip the emergency stop when heat was actually being commanded. */
+    float last_duty;
+    int64_t last_cmd_us;
+    portENTER_CRITICAL(&s_safety_mux);
+    last_duty = s_ssr_duty;
+    last_cmd_us = s_last_ssr_cmd_us;
+    portEXIT_CRITICAL(&s_safety_mux);
+    if (last_cmd_us != 0 && (now - last_cmd_us) > SSR_HEARTBEAT_TIMEOUT_US) {
+        if (s_ssr_pin >= 0) {
+            gpio_set_level(s_ssr_pin, 0);
+        }
+        if (last_duty > 0.0f && !safety_is_emergency()) {
+            ESP_LOGE(TAG, "Control loop stalled (%lldms since last SSR command, duty=%.2f), emergency stop",
+                     (long long)((now - last_cmd_us) / 1000), last_duty);
+            safety_emergency_stop();
+        }
+    }
+
+    /* Every check above has run, so this pass is complete — stamp the
+       heartbeat that lets the SSR timer keep kicking the hardware watchdog.
+       Deliberately the last statement in the pass: at the top it would
+       mean "the pass was entered", which is not the same claim. */
+    s_wdt_heartbeat_ms = (uint32_t)(esp_timer_get_time() / 1000);
+}
+
 void safety_task(void *param)
 {
     (void)param;
     TickType_t last_wake = xTaskGetTickCount();
-    /* Seed the fault-debounce origin at task start: this task outranks
-       temp_read_task, so the first few ticks see no reading at all and a fault
-       present at boot must still get the full grace period. */
-    int64_t last_valid_reading_us = esp_timer_get_time();
-
-    /* Release the SSR interlock: from here on the element has a watchdog. */
-    s_supervised = true;
+    safety_supervise_begin();
 
     ESP_LOGI(TAG, "safety_task started");
 
     for (;;) {
-        thermocouple_reading_t reading;
-        thermocouple_get_latest(&reading);
-
-        int64_t now = esp_timer_get_time();
-
-        /* Lid switch. Sampled before the thermocouple work so an open lid cuts
-           heat on this tick rather than the next one; ssr_window_apply() is what
-           actually holds the pin low, within one 100 ms window. */
-        if (s_lid_gpio >= 0) {
-            lid_state_t lid = safety_lid_debounce_step(&s_lid_debounce, lid_raw_open());
-            if (lid != s_lid_state) {
-                ESP_LOGI(TAG, "Lid %s", lid == LID_STATE_OPEN ? "opened" : "closed");
-            }
-            s_lid_state = lid;
-        }
-
-        safety_tc_state_t tc_state = safety_tc_watchdog_step(&reading, now, &last_valid_reading_us);
-
-        if (tc_state == SAFETY_TC_FAULT_TRIP) {
-            ESP_LOGE(TAG, "Thermocouple fault persisted >5s, emergency stop");
-            xEventGroupSetBits(s_event_group, SAFETY_BIT_TEMP_FAULT);
-            safety_emergency_stop_cause(SAFETY_TRIP_TC_FAULT);
-        } else if (tc_state == SAFETY_TC_OK) {
-            xEventGroupClearBits(s_event_group, SAFETY_BIT_TEMP_FAULT);
-
-            /* Over-temperature check. Compare the calibration-corrected
-             * temperature against the user limit — the control loop acts on the
-             * corrected value, so safety must too or a nonzero offset lets the
-             * kiln run hotter than max_safe_temp before tripping. The absolute
-             * hardware ceiling stays on the raw reading as a backstop. */
-            float max_temp, offset;
-            portENTER_CRITICAL(&s_safety_mux);
-            max_temp = s_max_safe_temp;
-            offset = s_tc_offset_c;
-            portEXIT_CRITICAL(&s_safety_mux);
-
-            float corrected = reading.temperature_c + offset;
-            if (corrected > max_temp || reading.temperature_c > APP_HARDWARE_MAX_TEMP_C) {
-                ESP_LOGE(TAG, "Over-temp: %.1f°C (corrected %.1f°C) exceeds limit %.1f°C", reading.temperature_c,
-                         corrected, max_temp);
-                safety_emergency_stop_cause(SAFETY_TRIP_OVER_TEMP);
-            }
-        }
-
-        /* Check for stale reading (no new data for >5 seconds). Skipped when the
-         * watchdog already tripped on a persistent fault this tick — a reading
-         * that is both faulted and stale would otherwise trip TC_FAULT twice.
-         * Harmless (the cause latches first-wins) but redundant (#217). */
-        if (tc_state != SAFETY_TC_FAULT_TRIP && reading.timestamp_us > 0 &&
-            (now - reading.timestamp_us) > TEMP_FAULT_TIMEOUT_US) {
-            ESP_LOGE(TAG, "No thermocouple data for >5s, emergency stop");
-            xEventGroupSetBits(s_event_group, SAFETY_BIT_TEMP_FAULT);
-            safety_emergency_stop_cause(SAFETY_TRIP_TC_FAULT);
-        }
-
-        /* Control-loop heartbeat. safety_set_ssr() runs every firing tick; if it
-         * stops while the element is commanded on, the firing task has wedged
-         * with the SSR latched. Force the output off and escalate. A stale
-         * heartbeat with the last duty at 0 (idle/paused) is harmless, so only
-         * trip the emergency stop when heat was actually being commanded. */
-        float last_duty;
-        int64_t last_cmd_us;
-        portENTER_CRITICAL(&s_safety_mux);
-        last_duty = s_ssr_duty;
-        last_cmd_us = s_last_ssr_cmd_us;
-        portEXIT_CRITICAL(&s_safety_mux);
-        if (last_cmd_us != 0 && (now - last_cmd_us) > SSR_HEARTBEAT_TIMEOUT_US) {
-            if (s_ssr_pin >= 0) {
-                gpio_set_level(s_ssr_pin, 0);
-            }
-            if (last_duty > 0.0f && !safety_is_emergency()) {
-                ESP_LOGE(TAG, "Control loop stalled (%lldms since last SSR command, duty=%.2f), emergency stop",
-                         (long long)((now - last_cmd_us) / 1000), last_duty);
-                safety_emergency_stop();
-            }
-        }
-
-        /* Every check above has run, so this pass is complete — stamp the
-           heartbeat that lets the SSR timer keep kicking the hardware watchdog.
-           Deliberately the last statement in the loop body: at the top it would
-           mean "the loop was entered", which is not the same claim. */
-        s_wdt_heartbeat_ms = (uint32_t)(esp_timer_get_time() / 1000);
-
-        xTaskDelayUntil(&last_wake, pdMS_TO_TICKS(500));
+        safety_tick();
+        xTaskDelayUntil(&last_wake, pdMS_TO_TICKS(SAFETY_TICK_MS));
     }
 }

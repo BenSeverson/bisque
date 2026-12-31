@@ -8,7 +8,7 @@ A static, fully interactive build runs on GitHub Pages — no hardware required:
 
 **https://benseverson.github.io/bisque/**
 
-It's the exact same UI, driven by the in-browser kiln simulator (`mock-server/`, shared with the dev server). Start a firing and watch the chart update live; changes reset on reload. Hardware-only controls (firmware update, Wi-Fi setup, relay test) are hidden in the demo. Published by [`.github/workflows/pages.yml`](../.github/workflows/pages.yml) on every push to `main`.
+It's the exact same UI, driven by an in-browser kiln (`mock-server/`, shared with the dev server): the firmware's own firing engine, compiled to WebAssembly, heating a simulated kiln. After changing that firmware code, run `make sim-wasm`. Start a firing and watch the chart update live; changes reset on reload. Hardware-only controls (firmware update, Wi-Fi setup, relay test) are hidden in the demo. Published by [`.github/workflows/pages.yml`](../.github/workflows/pages.yml) on every push to `main`.
 
 ## Development
 
