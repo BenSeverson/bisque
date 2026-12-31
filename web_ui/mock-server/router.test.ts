@@ -9,6 +9,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { dispatch, CONE_TABLE } from "./router";
 import { state } from "./state";
+import { kiln, resetKiln } from "./simulator";
 import { coneEquivalentLabel } from "../src/app/utils/cone";
 import { otaStatusSchema, type OtaStatus } from "../src/app/schemas/api";
 import type { FiringProfile, HistoryRecord } from "../src/app/types/kiln";
@@ -66,9 +67,9 @@ describe("dispatch() router", () => {
     expect(r.text?.split("\n")[0]).toBe("time_s,temp_c");
   });
 
-  it("POST /firing/start with an unknown profile returns 400 + a plain-text message", () => {
+  it("POST /firing/start with an unknown profile returns 404 + a plain-text message", () => {
     const r = dispatch("POST", "/firing/start", { profileId: "does-not-exist" });
-    expect(r.status).toBe(400);
+    expect(r.status).toBe(404);
     // The firmware's own wording, sent as the body with no JSON envelope
     // around it — see api_handlers.c and apiError() in router.ts (#174).
     expect(r.text).toBe("Profile not found");
@@ -84,12 +85,14 @@ describe("dispatch() router", () => {
   it("POST /diagnostics/relay clamps the pulse the way the firmware does", () => {
     // handle_diag_relay() truncates to int and clamps to 1–10 s without saying
     // so, and the UI's success toast quotes the echoed value on that basis.
-    const durationOf = (body: object) =>
-      (
+    const durationOf = (body: object) => {
+      resetKiln(); // or the pulse before this one is still running
+      return (
         dispatch("POST", "/diagnostics/relay", body).json as {
           durationSeconds: number;
         }
       ).durationSeconds;
+    };
 
     expect(durationOf({ durationSeconds: 5 })).toBe(5);
     expect(durationOf({ durationSeconds: 30 })).toBe(10);
@@ -213,23 +216,8 @@ describe("dispatch() fault simulation", () => {
   });
 
   afterEach(() => {
-    dispatch("POST", "/firing/stop", {});
     dispatch("DELETE", `/profiles/${profile.id}`, {});
-    // Clear the latch so the next test starts from a healthy kiln, and drop the
-    // interval the trip's cool-down left running.
-    state.emergencyStop = false;
-    state.lastErrorCode = 0;
-    state.firing.status = "idle";
-    state.autotune.running = false;
-    state.autotune.completed = false;
-    if (state.autotune.interval) {
-      clearInterval(state.autotune.interval);
-      state.autotune.interval = null;
-    }
-    if (state.interval) {
-      clearInterval(state.interval);
-      state.interval = null;
-    }
+    resetKiln();
   });
 
   it("seeds a history record with a real error code", () => {
@@ -315,12 +303,9 @@ describe("dispatch() fault simulation", () => {
     expect((dispatch("GET", "/system", {}).json as { lastErrorCode: number }).lastErrorCode).toBe(
       2,
     );
-    // The tune must actually stop: its interval would otherwise keep heating
-    // and rewrite the status to "autotune" a second later.
     expect((dispatch("GET", "/autotune/status", {}).json as { state: string }).state).not.toBe(
       "running",
     );
-    expect(state.autotune.interval).toBeNull();
   });
 
   it("writes no history record for a faulted auto-tune", () => {
@@ -371,16 +356,14 @@ describe("dispatch() fault simulation", () => {
   });
 });
 
-/**
- * Natural completion, driven through the real 1 Hz ticker on fake timers.
- *
- * Both assertions here are about ordering inside tick(). The record used to be
- * written from advanceSegment(), one statement before the tick's own
- * updateTemperature() — so it missed the final reading — and the status
- * "complete" that advanceSegment() set was then overwritten by
- * determineStatus(), which answers "idle" for anything not running.
- */
-describe("dispatch() natural completion", () => {
+/** Firings that run to the end, driven through the real 1 Hz ticker. */
+describe("dispatch() running firmware", () => {
+  const status = () =>
+    dispatch("GET", "/status", {}).json as {
+      status: string;
+      currentTemp: number;
+      dutyPercent: number;
+    };
   const profile = {
     id: "completion-test-profile",
     name: "Completion Test",
@@ -389,100 +372,89 @@ describe("dispatch() natural completion", () => {
     maxTemp: 400,
     estimatedDuration: 120,
   };
+  const speed = state.speed;
 
   beforeEach(() => {
     vi.useFakeTimers();
+    state.speed = 60;
     dispatch("POST", "/profiles", profile);
   });
 
   afterEach(() => {
-    dispatch("POST", "/firing/stop", {});
     dispatch("DELETE", `/profiles/${profile.id}`, {});
-    if (state.interval) {
-      clearInterval(state.interval);
-      state.interval = null;
-    }
+    resetKiln();
+    state.speed = speed;
     vi.useRealTimers();
-    state.firing.status = "idle";
-    state.firing.coolingDown = false;
-    state.firing.currentTemp = 20;
   });
 
-  it("holds the complete status and records the final tick's peak", () => {
-    dispatch("POST", "/firing/start", { profileId: profile.id });
-
-    // 200°C/hr from ambient to 400°C is ~6840 simulated seconds; at 60x that is
-    // 114 ticks. Advance generously, then stop as soon as it lands.
-    for (let i = 0; i < 400 && state.firing.running; i++) {
+  /** Seconds of ticker until nothing is active, up to `limit`. */
+  function runToEnd(limit: number, each = () => {}): number {
+    for (let i = 0; i < limit; i++) {
+      if (!kiln.isActive) return i;
       vi.advanceTimersByTime(1000);
+      each();
     }
-    expect(state.firing.running).toBe(false);
+    return limit;
+  }
 
-    // determineStatus() must not get the last word here.
-    expect((dispatch("GET", "/status", {}).json as { status: string }).status).toBe("complete");
+  it("completes a firing and serves the temperatures it recorded", () => {
+    dispatch("POST", "/firing/start", { profileId: profile.id });
+    // 200 °C/h to 400 °C is just under two hours: 114 ticks at 60x.
+    expect(runToEnd(200)).toBeLessThan(200);
+    expect(status().status).toBe("complete");
 
     const record = (dispatch("GET", "/history", {}).json as HistoryRecord[])[0];
-    expect(record.outcome).toBe("complete");
-    expect(record.errorCode).toBe(0);
-    // Written after the tick folded in its reading, so it carries the same peak
-    // the simulator ended on rather than the previous tick's.
-    expect(record.peakTemp).toBe(Math.round(state.firing.peakTemp));
-  });
-});
+    expect(record).toMatchObject({ outcome: "complete", errorCode: 0, profileId: profile.id });
+    expect(record.peakTemp).toBeGreaterThan(395);
 
-/**
- * The tune runs on its own interval with state.firing.running still false, so
- * a duty derived from the firing state alone reads a flat 0% for the whole run
- * (#180 review). The firmware drives the SSR bang-bang on every tune tick, and
- * watching the element cycle is the reason to look at the card during a tune.
- */
-describe("dispatch() auto-tune element power", () => {
-  const dutyOf = () => (dispatch("GET", "/status", {}).json as { dutyPercent: number }).dutyPercent;
-
-  beforeEach(() => {
-    vi.useFakeTimers();
+    const rows = (dispatch("GET", `/history/${record.id}/trace`, {}).text ?? "").split("\n");
+    expect(rows[0]).toBe("time_s,temp_c");
+    expect(rows.length - 1).toBeCloseTo(record.durationS / 60, -1);
+    expect(Number(rows[rows.length - 1].split(",")[1])).toBeGreaterThan(380);
   });
 
-  afterEach(() => {
-    dispatch("POST", "/autotune/stop", {});
-    if (state.interval) {
-      clearInterval(state.interval);
-      state.interval = null;
-    }
-    vi.useRealTimers();
-    state.firing.status = "idle";
-    state.firing.coolingDown = false;
-    state.firing.currentTemp = 20;
+  it("cools fast enough while idle to start again", () => {
+    kiln.setTemp(900);
+    dispatch("POST", "/firing/start", { profileId: profile.id });
+    const refused = dispatch("POST", "/firing/start", { profileId: profile.id });
+    expect(refused).toMatchObject({
+      status: 400,
+      text: "Segment 0: ramp direction contradicts its target at the current temperature",
+    });
+
+    dispatch("POST", "/firing/stop", {});
+    dispatch("POST", "/diagnostics/relay", {}); // starts the ticker
+    vi.advanceTimersByTime(120_000);
+    expect(status().currentTemp).toBeLessThan(400);
+    expect(dispatch("POST", "/firing/start", { profileId: profile.id }).status).toBe(200);
   });
 
-  it("cycles the relay across a tune rather than sitting at zero", () => {
-    dispatch("POST", "/autotune/start", { setpoint: 900, hysteresis: 5 });
-
-    // The tune ends itself at 60 ticks, which is a shade under one full
-    // oscillation (0.1 rad/tick) — enough for one trough and one peak.
-    const seen = new Set<number>();
-    for (let i = 0; i < 60 && state.autotune.running; i++) {
-      vi.advanceTimersByTime(1000);
-      if (state.autotune.running) seen.add(dutyOf());
-    }
-    expect([...seen].sort()).toEqual([0, 100]);
+  it("refuses a second firing with the firmware's 409", () => {
+    dispatch("POST", "/firing/start", { profileId: profile.id });
+    expect(dispatch("POST", "/firing/start", { profileId: profile.id })).toMatchObject({
+      status: 409,
+      text: "Firing already active",
+    });
   });
 
-  it("holds the relay through the hysteresis band instead of chattering", () => {
-    dispatch("POST", "/autotune/start", { setpoint: 900, hysteresis: 5 });
-    vi.advanceTimersByTime(1000);
-
-    // Inside the band the latch keeps its last answer, so a reading that has
-    // not reached either threshold cannot flip the output.
-    const before = dutyOf();
-    state.autotune.currentTemp = 900;
-    expect(dutyOf()).toBe(before);
+  it("pauses for an open lid and resumes when it closes", () => {
+    dispatch("POST", "/firing/start", { profileId: profile.id });
+    vi.advanceTimersByTime(5000);
+    dispatch("POST", "/lid", { open: true });
+    expect(status().status).toBe("paused");
+    dispatch("POST", "/lid", { open: false });
+    expect(status().status).toBe("heating");
   });
 
-  it("drops back to zero once the tune stops", () => {
-    dispatch("POST", "/autotune/start", { setpoint: 900, hysteresis: 5 });
-    vi.advanceTimersByTime(1000);
-    dispatch("POST", "/autotune/stop", {});
-    expect(dutyOf()).toBe(0);
+  it("auto-tunes by cycling the element, and keeps the gains it finds", () => {
+    const before = dispatch("GET", "/pid", {}).json as { kp: number };
+    dispatch("POST", "/autotune/start", { setpoint: 300, hysteresis: 5 });
+    const duties = new Set<number>();
+    expect(runToEnd(2000, () => duties.add(status().dutyPercent))).toBeLessThan(2000);
+    expect([...duties].sort((a, b) => a - b)).toEqual([0, 100]);
+
+    expect(dispatch("GET", "/autotune/status", {}).json).toMatchObject({ state: "complete" });
+    expect((dispatch("GET", "/pid", {}).json as { kp: number }).kp).not.toBe(before.kp);
+    expect(status().dutyPercent).toBe(0);
   });
 });

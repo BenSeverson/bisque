@@ -9,6 +9,7 @@ import { createServer, Server } from "http";
 import { AddressInfo } from "net";
 import { z } from "zod";
 import { handleRequest } from "./handlers";
+import { resetKiln } from "./simulator";
 import { firingProfileSchema, settingsSchema } from "../src/app/schemas/kiln";
 import {
   autotuneStatusSchema,
@@ -160,9 +161,9 @@ describe("mock-server GET endpoints", () => {
 const okResponseSchema = z.object({ ok: z.boolean() }).passthrough();
 
 describe("mock-server POST endpoints", () => {
-  it("POST /firing/start with bad profileId returns 400 + the firmware's message", async () => {
+  it("POST /firing/start with bad profileId returns 404 + the firmware's message", async () => {
     const r = await post("/firing/start", { profileId: "nope" });
-    expect(r.status).toBe(400);
+    expect(r.status).toBe(404);
     expect(r.text).toBe("Profile not found");
   });
 
@@ -225,7 +226,7 @@ describe("mock-server POST endpoints", () => {
       "Gains must be within the published limits, and Kp or Ki must be above zero";
     const cases: Array<[path: string, body: unknown, status: number, message: string]> = [
       ["/wifi", {}, 400, "Missing ssid"],
-      ["/firing/start", { profileId: "nope" }, 400, "Profile not found"],
+      ["/firing/start", { profileId: "nope" }, 404, "Profile not found"],
       ["/pid", { kp: 0, ki: 0, kd: 5 }, 400, BAD_GAINS_MESSAGE],
     ];
     for (const [path, body, status, message] of cases) {
@@ -279,6 +280,7 @@ describe("mock-server POST endpoints", () => {
     const r = await post("/diagnostics/relay", { durationSeconds: 5 });
     expect(r.body.ok).toBe(true);
     expect(r.body.durationSeconds).toBe(5);
+    resetKiln(); // or the kiln is busy with the pulse when the next test starts
   });
 });
 
@@ -354,12 +356,14 @@ describe("mock-server firmware parity", () => {
     expect(r.status).toBe(200);
     expect(pidResponseSchema.safeParse(r.body).success).toBe(true);
     // Rounded to 4 decimals, matching pid_quantize_gain in the firmware, so
-    // the value shown is the value the next boot loads.
-    expect(r.body.kp).toBe(12.3457);
-    expect(await get("/pid")).toMatchObject({ kp: 12.3457, ki: 0.25, kd: 88 });
+    // the value shown is the value the next boot loads. It is a C float, so
+    // compare it as one.
+    const kp = Math.fround(12.3457);
+    expect(r.body.kp).toBe(kp);
+    expect(await get("/pid")).toMatchObject({ kp, ki: 0.25, kd: 88 });
 
     // Same gains the auto-tune endpoint reports — one source on the device too.
-    expect((await get("/autotune/status")).currentGains).toMatchObject({ kp: 12.3457 });
+    expect((await get("/autotune/status")).currentGains).toMatchObject({ kp });
   });
 
   it("POST /pid rejects gains the controller could not heat with", async () => {

@@ -402,7 +402,7 @@ New component mirroring `cone_table/`:
   picker, backed by a new `/api/v1/heat-treat` table endpoint (or a bundled static table,
   like the demo build does for cones).
 - Dashboard: soak-band indicator ("in band 42/60 min"); chart unchanged.
-- Mock/demo simulator (`web_ui/mock-server/`): add a load-thermal-mass lag so guaranteed
+- Mock/demo simulator (`simulator/kiln/kiln_plant.c`): add a load-thermal-mass lag so guaranteed
   soak is demoable in the GitHub Pages build.
 
 **LVGL display (small, Phase 1–2):** the adaptive dashboard is status-driven and needs

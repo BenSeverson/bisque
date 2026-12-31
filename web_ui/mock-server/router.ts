@@ -16,16 +16,7 @@ import type {
   KilnSettings,
 } from "../src/app/types/kiln";
 import { state, MOCK_LOG_CAPACITY_BYTES, FIRING_ERR } from "./state";
-import {
-  startFiring,
-  stopFiring,
-  pauseFiring,
-  setFiringPaused,
-  skipSegment,
-  tripFault,
-  getStatusResponse,
-  ensureTicking,
-} from "./simulator";
+import { kiln, applySettings, broadcast, ensureTicking } from "./simulator";
 
 export interface DispatchResult {
   status: number;
@@ -59,6 +50,12 @@ export interface DispatchResult {
  */
 function apiError(status: number, message: string): DispatchResult {
   return { status, text: message };
+}
+
+/** 400 for a request that can never work, 409 for one the kiln is too busy for. */
+function refused(message: string): DispatchResult {
+  const invalid = /^(Segment|Profile|Invalid|Setpoint)/.test(message);
+  return apiError(invalid ? 400 : 409, message);
 }
 
 // --- Orton cone table ---
@@ -248,7 +245,7 @@ function generateConeFire(params: ConeFireParams): FiringProfile | null {
 export function dispatch(method: string, apiPath: string, body: unknown): DispatchResult {
   // GET /status
   if (method === "GET" && apiPath === "/status") {
-    return { status: 200, json: getStatusResponse() };
+    return { status: 200, json: kiln.status() };
   }
 
   // GET /cone-table
@@ -328,26 +325,32 @@ export function dispatch(method: string, apiPath: string, body: unknown): Dispat
   // POST /firing/start
   if (method === "POST" && apiPath === "/firing/start") {
     const req = body as { profileId: string; delayMinutes?: number };
-    const ok = startFiring(req.profileId, req.delayMinutes ?? 0);
-    if (!ok) return apiError(400, "Profile not found");
+    const profile = state.profiles.find((p) => p.id === req.profileId);
+    if (!profile) return apiError(404, "Profile not found");
+    const refusal = kiln.start(profile, req.delayMinutes ?? 0);
+    if (refusal) return refused(refusal);
+    ensureTicking();
     return { status: 200, json: { ok: true } };
   }
 
   // POST /firing/stop
   if (method === "POST" && apiPath === "/firing/stop") {
-    stopFiring();
+    kiln.stop();
     return { status: 200, json: { ok: true } };
   }
 
   // POST /firing/pause
   if (method === "POST" && apiPath === "/firing/pause") {
-    const action = pauseFiring();
-    return { status: 200, json: { ok: true, action } };
+    // handle_firing_pause() reports the command it queued, not its effect.
+    const paused = (kiln.status() as { status: string }).status === "paused";
+    kiln.togglePause();
+    broadcast();
+    return { status: 200, json: { ok: true, action: paused ? "resumed" : "paused" } };
   }
 
   // POST /firing/skip-segment
   if (method === "POST" && apiPath === "/firing/skip-segment") {
-    skipSegment();
+    kiln.skipSegment();
     return { status: 200, json: { ok: true } };
   }
 
@@ -356,16 +359,15 @@ export function dispatch(method: string, apiPath: string, body: unknown): Dispat
   // The real lid position comes from a GPIO, so there is nothing a client could
   // POST to change it. This route exists purely so the demo and local UI work
   // can exercise the lid indicator and the pause/interlock behaviour without
-  // hardware. Do not add a client call to it outside the mock.
+  // hardware. It moves the switch; the firmware decides what follows. Do not
+  // add a client call to it outside the mock.
   if (method === "POST" && apiPath === "/lid") {
     const open = (body as { open?: boolean }).open;
     if (typeof open !== "boolean") return apiError(400, "Missing open");
-    state.lidOpen = open;
-    // Mirror the firmware's pause-mode policy so the demo behaves like a kiln:
-    // an open lid pauses a running firing, closing it resumes.
-    if (state.settings.lidMode === "pause" && state.firing.running) {
-      setFiringPaused(open);
-    }
+    kiln.setLid(open);
+    // Long enough for the firmware to debounce the switch and act on it.
+    kiln.advance(2);
+    broadcast();
     return { status: 200, json: { ok: true, lidOpen: open } };
   }
 
@@ -380,7 +382,11 @@ export function dispatch(method: string, apiPath: string, body: unknown): Dispat
     const id = parseInt(historyTraceMatch[1], 10);
     const record = state.history.find((r) => r.id === id);
     if (!record) return apiError(404, "Trace not found");
-    return { status: 200, text: generateTraceCsv(record), contentType: "text/csv" };
+    return {
+      status: 200,
+      text: state.traces.get(id) ?? generateTraceCsv(record),
+      contentType: "text/csv",
+    };
   }
 
   // GET /settings
@@ -422,6 +428,7 @@ export function dispatch(method: string, apiPath: string, body: unknown): Dispat
     // form resets from a GET that includes it).
     const known = Object.fromEntries(Object.entries(rest).filter(([k]) => SETTINGS_KEYS.has(k)));
     Object.assign(state.settings, known);
+    applySettings();
     if (apiToken !== undefined) {
       state.settings.apiTokenSet = !!apiToken;
     }
@@ -438,9 +445,9 @@ export function dispatch(method: string, apiPath: string, body: unknown): Dispat
         uptimeSeconds: Math.round((Date.now() - state.startupTime) / 1000),
         freeHeap: 200000 + Math.round(Math.random() * 10000),
         freeInternalHeap: 30000 + Math.round(Math.random() * 5000),
-        emergencyStop: state.emergencyStop,
-        lastErrorCode: state.lastErrorCode,
-        elementHoursS: 3600 * 42,
+        emergencyStop: kiln.isEmergency,
+        lastErrorCode: kiln.errorCode,
+        elementHoursS: 3600 * 42 + kiln.elementSeconds,
         spiffsTotal: 917504,
         spiffsUsed: 204800 + Math.round(Math.random() * 50000),
         boardTempC: 35 + Math.random() * 10,
@@ -468,27 +475,27 @@ export function dispatch(method: string, apiPath: string, body: unknown): Dispat
 
   // POST /autotune/start
   if (method === "POST" && apiPath === "/autotune/start") {
-    const { setpoint, hysteresis } = body as { setpoint: number; hysteresis: number };
-    if (!startAutotune(setpoint, hysteresis)) {
-      return apiError(409, "Firing already active");
-    }
+    const { setpoint, hysteresis } = body as { setpoint?: number; hysteresis?: number };
+    const refusal = kiln.startAutotune(setpoint ?? 500, hysteresis ?? 5);
+    if (refusal) return refused(refusal);
+    ensureTicking();
     return { status: 200, json: { ok: true } };
   }
 
   // POST /autotune/stop
   if (method === "POST" && apiPath === "/autotune/stop") {
-    stopAutotune();
+    kiln.stopAutotune();
     return { status: 200, json: { ok: true } };
   }
 
   // GET /autotune/status
   if (method === "GET" && apiPath === "/autotune/status") {
-    return { status: 200, json: getAutotuneStatus() };
+    return { status: 200, json: kiln.autotuneStatus() };
   }
 
   // GET /pid
   if (method === "GET" && apiPath === "/pid") {
-    return { status: 200, json: pidResponse() };
+    return { status: 200, json: kiln.pid() };
   }
 
   // POST /pid
@@ -498,22 +505,13 @@ export function dispatch(method: string, apiPath: string, body: unknown): Dispat
       return apiError(400, "kp, ki and kd are all required and must be numbers");
     }
 
-    // Mirrors firing_engine_set_pid_gains: screen, then quantize to what NVS
-    // holds, then re-check — four decimals of resolution turn a Kp of 5e-5 into
-    // a zero, and {0, 0, kd} is a controller that never heats.
-    const entered = [kp, ki, kd] as number[];
-    if (!gainsValid(entered)) return apiError(400, BAD_GAINS);
-    const [qp, qi, qd] = entered.map(quantizeGain);
-    if (!gainsValid([qp, qi, qd])) return apiError(400, BAD_GAINS);
-
-    // The firmware refuses while the control loop is running, because the
-    // integrator wound up under the old Ki.
-    if (state.firing.running || state.firing.scheduled || state.autotune.running) {
-      return apiError(409, "Kiln is busy: stop the firing or auto-tune first");
+    switch (kiln.setPid(kp as number, ki as number, kd as number)) {
+      case "invalid":
+        return apiError(400, BAD_GAINS);
+      case "busy":
+        return apiError(409, "Kiln is busy: stop the firing or auto-tune first");
     }
-
-    state.autotune.gains = { kp: qp, ki: qi, kd: qd };
-    return { status: 200, json: pidResponse() };
+    return { status: 200, json: kiln.pid() };
   }
 
   // POST /ota
@@ -521,7 +519,7 @@ export function dispatch(method: string, apiPath: string, body: unknown): Dispat
     // handle_ota_upload() runs ota_blocked_by_firing() before accepting a byte,
     // exactly as the rollback route does — so a mock that took the image
     // mid-firing would let a client exercise a transition the device refuses.
-    if (state.firing.running || state.firing.scheduled || state.autotune.running) {
+    if (kiln.isActive) {
       return apiError(409, "Cannot update firmware during a firing");
     }
     /* A real controller writes the image to the inactive slot, sets it as the
@@ -578,7 +576,7 @@ export function dispatch(method: string, apiPath: string, body: unknown): Dispat
        delayed start *and* an auto-tune (firing_engine.c sets it when the tune
        arms). Testing only the firing flags let the mock accept a rollback
        mid-tune that a real controller refuses. */
-    if (state.firing.running || state.firing.scheduled || state.autotune.running) {
+    if (kiln.isActive) {
       return apiError(409, "Cannot update firmware during a firing");
     }
     if (!state.ota.rollbackAvailable) {
@@ -671,6 +669,9 @@ export function dispatch(method: string, apiPath: string, body: unknown): Dispat
   if (method === "POST" && apiPath === "/diagnostics/relay") {
     const requested = (body as { durationSeconds?: number }).durationSeconds ?? 2;
     const durationSeconds = Math.min(10, Math.max(1, Math.trunc(requested) || 0));
+    const refusal = kiln.testRelay(durationSeconds);
+    if (refusal) return refused(refusal);
+    ensureTicking();
     return { status: 200, json: { ok: true, durationSeconds } };
   }
 
@@ -690,151 +691,25 @@ export function dispatch(method: string, apiPath: string, body: unknown): Dispat
     if (!Number.isInteger(code) || code < 1) {
       return { status: 400, json: { ok: false, error: "code must be a positive integer" } };
     }
-    tripFault(code);
-    return {
-      status: 200,
-      json: { ok: true, lastErrorCode: state.lastErrorCode, status: state.firing.status },
-    };
+    kiln.fault(code);
+    ensureTicking();
+    broadcast();
+    const { status } = kiln.status() as { status: string };
+    return { status: 200, json: { ok: true, lastErrorCode: kiln.errorCode, status } };
   }
 
   // GET /diagnostics/thermocouple
   if (method === "GET" && apiPath === "/diagnostics/thermocouple") {
-    const temp = state.firing.currentTemp;
-    return {
-      status: 200,
-      json: {
-        temperatureC: temp + (Math.random() - 0.5) * 0.5,
-        internalTempC: 24.5 + (Math.random() - 0.5),
-        fault: false,
-        openCircuit: false,
-        shortGnd: false,
-        shortVcc: false,
-        outOfRange: false,
-        readingAgeMs: Math.round(Math.random() * 250),
-        tcOffsetC: state.settings.tcOffsetC ?? 0,
-        temperatureAdjustedC: temp + (state.settings.tcOffsetC ?? 0),
-      },
-    };
+    return { status: 200, json: kiln.thermocouple() };
   }
 
   return apiError(404, "Not found");
 }
 
-// --- Autotune simulation ---
-
-/**
- * How far past the switching band the kiln coasts, as a multiple of the
- * hysteresis.
- *
- * Thermal lag always carries a relay tune beyond the point where the element
- * switched, which is the whole reason the run is measurable: the firmware
- * derives Ku from (peak_high - peak_low) and bails with "amplitude too small"
- * when the swing collapses. The mock previously oscillated by exactly the
- * hysteresis, so the temperature sat on the switching threshold and the relay
- * had no margin to latch either way.
- */
-const OVERSHOOT = 1.5;
-
-/**
- * Returns false if the firmware would have rejected the start.
- *
- * FIRING_CMD_AUTOTUNE_START refuses while a firing is active or a delayed start
- * is armed. The mock had no such guard, so both intervals wrote
- * state.firing.currentTemp and .status every second and the demo dashboard
- * flickered between the firing and the tune (#131).
- */
-function startAutotune(setpoint: number, hysteresis: number): boolean {
-  const at = state.autotune;
-  if (state.firing.running || state.firing.scheduled) return false;
-  if (at.interval) clearInterval(at.interval);
-
-  at.running = true;
-  at.completed = false;
-  at.setpoint = setpoint;
-  at.hysteresis = hysteresis;
-  at.currentTemp = state.firing.currentTemp;
-  at.startTime = Date.now();
-  at.elapsed = 0;
-  // The tune begins at the setpoint, which is where the firmware enters
-  // AUTOTUNE_RELAY_CYCLING with relay_on = false.
-  at.relayOn = false;
-
-  let oscillation = 0;
-  at.interval = setInterval(() => {
-    at.elapsed = (Date.now() - at.startTime) / 1000;
-    oscillation += 0.1;
-    at.currentTemp =
-      setpoint + Math.sin(oscillation) * hysteresis * OVERSHOOT + (Math.random() - 0.5) * 2;
-    state.firing.currentTemp = at.currentTemp;
-    state.firing.status = "autotune";
-
-    // Bang-bang element output, same latch as pid_autotune_update(): ON below
-    // setpoint - hysteresis, OFF above setpoint + hysteresis, held in between.
-    // The firmware drives safety_set_ssr() with this on every tune tick, so
-    // without it the Element Power card would read a flat 0% for the whole run
-    // — exactly the case where watching the element cycle is the point.
-    if (at.currentTemp < setpoint - hysteresis) {
-      at.relayOn = true;
-    } else if (at.currentTemp > setpoint + hysteresis) {
-      at.relayOn = false;
-    }
-
-    // Complete after ~60 real seconds
-    if (at.elapsed >= 60) {
-      at.running = false;
-      at.completed = true;
-      at.gains = {
-        kp: 2.0 + Math.random() * 0.5,
-        ki: 0.3 + Math.random() * 0.2,
-        kd: 1.0 + Math.random() * 0.3,
-      };
-      state.firing.status = "idle";
-      // Hand the kiln back to the passive-cooling tick. Without this the demo
-      // kiln sat pinned at the autotune setpoint indefinitely, since nothing
-      // else was driving its temperature down (#131).
-      state.firing.coolingDown = true;
-      ensureTicking();
-      if (at.interval) {
-        clearInterval(at.interval);
-        at.interval = null;
-      }
-    }
-  }, 1000);
-  return true;
-}
-
-function stopAutotune(): void {
-  const at = state.autotune;
-  const wasRunning = at.running;
-  if (at.interval) {
-    clearInterval(at.interval);
-    at.interval = null;
-  }
-  at.running = false;
-  state.firing.status = "idle";
-  // A cancelled tune leaves the kiln hot too — cool it down like a completed one.
-  if (wasRunning) {
-    state.firing.coolingDown = true;
-    ensureTicking();
-  }
-}
-
-/* ── PID gains (#182) ──────────────────────────────────────────────────────
- *
- * Backed by the same state the auto-tune writes, so the two endpoints agree
- * exactly as they do on the device (both read firing_engine_get_pid_gains).
- *
- * These constants mirror PID_GAIN_MIN/MAX in pid_control.h and APP_PID_*_DEFAULT
- * in app_config.h. Exported because a schema check cannot catch drift in a
- * *value*: `mock PID limits and defaults match the firmware fixture exactly` in
- * test/contracts/firmwareContract.test.ts compares them against the JSON the C
- * serializer emits, the same way the cone table is guarded. Without that, a
- * firmware change to either would leave the public demo validating against a
- * range the device rejects, or restoring gains it never shipped. */
 /* The two answers POST /ota/confirm can give, from build_ota_confirm_json in
-   api_json.c. Exported for the same reason the PID constants below are: both
-   clients show this text verbatim, so a mock that words it differently from the
-   firmware would have the demo teaching a sentence the kiln never sends.
+   api_json.c. Exported because both clients show this text verbatim, so a mock
+   that words it differently from the firmware would have the demo teaching a
+   sentence the kiln never sends.
    `mock-server confirm messages match the firmware fixtures` in
    test/contracts/firmwareContract.test.ts compares them against the emitted
    JSON (#177). */
@@ -854,36 +729,4 @@ export const OTA_UPLOADED_VERSION = "2.1.0-mock";
 export const OTA_CONFIRMED_MSG = "Firmware confirmed as valid";
 export const OTA_ALREADY_CONFIRMED_MSG = "Firmware already confirmed";
 
-export const PID_GAIN_MIN = 0;
-export const PID_GAIN_MAX = 10000;
-export const PID_DEFAULT_GAINS = { kp: 2.0, ki: 0.01, kd: 5.0 };
 const BAD_GAINS = "Gains must be within the published limits, and Kp or Ki must be above zero";
-
-/** int32 x10000 in NVS, rounded — see pid_quantize_gain in pid_control.c. */
-function quantizeGain(g: number): number {
-  return Math.round(g * 10000) / 10000;
-}
-
-function gainsValid([kp, ki, kd]: number[]): boolean {
-  if (![kp, ki, kd].every((g) => g >= PID_GAIN_MIN && g <= PID_GAIN_MAX)) return false;
-  return kp > 0 || ki > 0;
-}
-
-function pidResponse() {
-  return {
-    ...state.autotune.gains,
-    defaults: { ...PID_DEFAULT_GAINS },
-    limits: { min: PID_GAIN_MIN, max: PID_GAIN_MAX },
-  };
-}
-
-function getAutotuneStatus() {
-  const at = state.autotune;
-  return {
-    state: at.running ? "running" : at.completed ? "complete" : "idle",
-    elapsedTime: Math.round(at.elapsed),
-    targetTemp: at.setpoint,
-    currentTemp: Math.round(at.currentTemp * 10) / 10,
-    currentGains: { ...at.gains },
-  };
-}

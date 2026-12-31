@@ -1,7 +1,6 @@
 import type { WebSocketServer } from "ws";
 import type { FiringProfile, HistoryRecord, KilnSettings } from "../src/app/types/kiln";
 import { mockProfiles } from "../src/app/data/mockProfiles";
-import { AMBIENT } from "./physics";
 
 /** Mirrors HISTORY_MAX_RECORDS in components/history/include/firing_history.h. */
 export const HISTORY_MAX_RECORDS = 20;
@@ -71,52 +70,6 @@ const seedHistory = (): HistoryRecord[] => [
   },
 ];
 
-export interface FiringState {
-  running: boolean;
-  paused: boolean;
-  coolingDown: boolean;
-  /** Armed delayed start: firmware reports is_active=true with status "idle"
-   *  while this counts down, which is the state the dashboard renders as
-   *  "Scheduled". The simulator previously ignored delayMinutes and fired
-   *  immediately, so that state was unreachable in dev and in the demo. */
-  scheduled: boolean;
-  delayRemainingS: number;
-  profileId: string;
-  profile: FiringProfile | null;
-  currentSegmentIndex: number;
-  phase: "ramping" | "holding";
-  currentTemp: number;
-  setpoint: number;
-  simulatedElapsed: number;
-  segmentStartTemp: number;
-  segmentElapsed: number;
-  holdElapsed: number;
-  status: string;
-  /** Running peak, mirroring s_state.peak_temp_c — goes into the history record. */
-  peakTemp: number;
-  /** Unix seconds the current firing began; 0 when nothing has begun.
-   *  Doubles as "a history record is open", the mock's `s_recording`. */
-  startedAtS: number;
-  /** Name captured at start, so a record survives the profile being edited. */
-  profileName: string;
-}
-
-export interface AutotuneState {
-  running: boolean;
-  setpoint: number;
-  hysteresis: number;
-  currentTemp: number;
-  startTime: number;
-  elapsed: number;
-  gains: { kp: number; ki: number; kd: number };
-  interval: ReturnType<typeof setInterval> | null;
-  completed: boolean;
-  /** Relay state of the bang-bang tuning output, mirroring `at->relay_on` in
-   *  pid_autotune_update(). Latched: it only flips outside setpoint ±
-   *  hysteresis, so it has to be state rather than a function of the reading. */
-  relayOn: boolean;
-}
-
 export const state = {
   profiles: JSON.parse(JSON.stringify(mockProfiles)) as FiringProfile[],
 
@@ -131,57 +84,12 @@ export const state = {
     lidMode: "pause",
   } as KilnSettings,
 
-  /* Lid/door interlock switch position. The simulated kiln always has one
-     fitted — real firmware omits `lidOpen` entirely when
-     CONFIG_KILN_PIN_LID_SWITCH is -1, and the mock cannot model both. A demo
-     that can show the indicator is the more useful of the two, exactly as with
-     ventActive; the absent case is covered by the `status_no_lid` firmware
-     fixture. Toggled from the dev-only POST /lid route in router.ts. */
-  lidOpen: false,
-
-  firing: {
-    running: false,
-    paused: false,
-    coolingDown: false,
-    scheduled: false,
-    delayRemainingS: 0,
-    profileId: "",
-    profile: null,
-    currentSegmentIndex: 0,
-    phase: "ramping",
-    currentTemp: AMBIENT,
-    setpoint: AMBIENT,
-    simulatedElapsed: 0,
-    segmentStartTemp: AMBIENT,
-    segmentElapsed: 0,
-    holdElapsed: 0,
-    status: "idle",
-    peakTemp: AMBIENT,
-    startedAtS: 0,
-    profileName: "",
-  } as FiringState,
-
   /** Newest first, like history_get_records(). */
   history: seedHistory(),
   nextHistoryId: 5,
 
-  /** `safety_is_emergency()` — latched until the next successful start. */
-  emergencyStop: false,
-  /** `firing_engine_get_error_code()` — outlives the firing that set it. */
-  lastErrorCode: FIRING_ERR.NONE as number,
-
-  autotune: {
-    running: false,
-    setpoint: 0,
-    hysteresis: 5,
-    currentTemp: AMBIENT,
-    startTime: 0,
-    elapsed: 0,
-    gains: { kp: 2.0, ki: 0.5, kd: 1.0 },
-    interval: null,
-    completed: false,
-    relayOn: false,
-  } as AutotuneState,
+  /** CSV traces of the firings run since startup, by history id. */
+  traces: new Map<number, string>(),
 
   /**
    * The two app slots, as GET /ota/status reports them (#177).
@@ -244,8 +152,13 @@ export const MOCK_LOG_MAX_LINES = 200;
  * — since that is exactly what device_log captures off the UART stream and what
  * anyone reading a bundle from a real kiln will see next to it.
  */
-export function mockLog(level: "I" | "W" | "E", tag: string, message: string): void {
-  state.log.push(`${level} (${Date.now() - state.startupTime}) ${tag}: ${message}`);
+export function mockLog(
+  level: "I" | "W" | "E",
+  tag: string,
+  message: string,
+  uptimeMs = Date.now() - state.startupTime,
+): void {
+  state.log.push(`${level} (${uptimeMs}) ${tag}: ${message}`);
   state.logTotal++;
   while (state.log.length > MOCK_LOG_MAX_LINES) {
     state.log.shift();

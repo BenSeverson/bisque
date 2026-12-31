@@ -161,7 +161,7 @@ In the iOS simulator, tap "Use Mock Server" on the connection screen.
 <details>
 <summary><strong>Simulator / Mock Server</strong></summary>
 
-A mock kiln server simulates the full API (status, profiles, firing, settings, history, autotune, diagnostics) with realistic temperature physics so you can develop and test without hardware.
+A mock kiln server simulates the full API (status, profiles, firing, settings, history, autotune, diagnostics) so you can develop and test without hardware. Firings run on the real firing engine, PID and safety code, compiled to WebAssembly, against a simulated kiln.
 
 ### Web UI development
 
@@ -231,6 +231,7 @@ components/
 web_ui/               React/TypeScript web dashboard
 ios/Bisque/           SwiftUI iOS app
 simulator/            LVGL SDL2 desktop simulator
+simulator/kiln/       Firing engine + simulated kiln for the web demo
 tests/host/           Pure-logic + accelerated firing unit tests (CMake/Unity)
 docs/                 Wiring diagrams, screenshots, bench smoke test
 ```
