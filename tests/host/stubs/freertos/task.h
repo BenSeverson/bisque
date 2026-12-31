@@ -7,3 +7,4 @@
 TickType_t xTaskGetTickCount(void);
 void vTaskDelay(TickType_t ticks);
 void vTaskDelayUntil(TickType_t *last_wake, TickType_t increment);
+BaseType_t xTaskDelayUntil(TickType_t *last_wake, TickType_t increment);

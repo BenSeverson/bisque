@@ -1,0 +1,55 @@
+# Everything that decides the bytes of the kiln simulator's WebAssembly module.
+#
+# scripts/build-kiln-wasm.sh compiles the .c files listed here and records a
+# SHA256 of every path in web_ui/mock-server/kilnWasm.generated.ts. A web test
+# (web_ui/test/kilnWasm.test.ts) re-hashes them and fails when one has changed:
+# the demo would otherwise go on running older firmware. The fix is
+# `make sim-wasm`.
+#
+# Paths are repo-relative, one per line. Blank lines and #-comments ignored.
+
+components/app_config/include/app_config.h
+components/cone_table/cone_table.c
+components/cone_table/include/cone_table.h
+components/firing_engine/firing_engine.c
+components/firing_engine/firing_helpers.c
+components/firing_engine/include/firing_engine.h
+components/firing_engine/include/firing_engine_internal.h
+components/firing_engine/include/firing_engine_shared.h
+components/firing_engine/include/firing_types.h
+components/history/include/firing_history.h
+components/ota/include/ota_manager.h
+components/pid_control/pid_control.c
+components/pid_control/include/pid_control.h
+components/safety/safety.c
+components/safety/safety_helpers.c
+components/safety/wdt_kick.h
+components/safety/include/lid_state.h
+components/safety/include/safety.h
+components/safety/include/safety_internal.h
+components/safety/include/vent_state.h
+components/thermocouple/include/thermocouple.h
+components/web_server/api_json.c
+components/web_server/profile_json.c
+components/web_server/include/api_json.h
+components/web_server/include/profile_json.h
+simulator/kiln/kiln_plant.c
+simulator/kiln/kiln_plant.h
+simulator/kiln/kiln_sim.c
+simulator/kiln/kiln_sim.h
+simulator/kiln/shims/esp_log.h
+tests/host/stubs/esp_err.h
+tests/host/stubs/esp_timer.c
+tests/host/stubs/esp_timer.h
+tests/host/stubs/freertos_stub.c
+tests/host/stubs/gpio_host.c
+tests/host/stubs/nvs.c
+tests/host/stubs/nvs.h
+tests/host/stubs/nvs_flash.h
+tests/host/stubs/driver/gpio.h
+tests/host/stubs/driver/spi_master.h
+tests/host/stubs/freertos/FreeRTOS.h
+tests/host/stubs/freertos/event_groups.h
+tests/host/stubs/freertos/queue.h
+tests/host/stubs/freertos/semphr.h
+tests/host/stubs/freertos/task.h
