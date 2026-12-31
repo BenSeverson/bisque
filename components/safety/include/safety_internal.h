@@ -92,6 +92,19 @@ lid_state_t safety_lid_debounce_step(lid_debounce_t *d, bool raw_open);
  */
 bool safety_lid_level_is_open(int level, bool open_is_low);
 
+/* Period of safety_task's loop. */
+#define SAFETY_TICK_MS 500
+
+/* safety_task is these two calls in a loop: begin once, then a tick every
+ * SAFETY_TICK_MS. They are separate for the reason firing_tick() is — a host
+ * build can drive the real watchdog from a virtual clock (simulator/kiln/). */
+
+/** Seed the fault-debounce origin and release the SSR interlock. */
+void safety_supervise_begin(void);
+
+/** One supervision pass: lid, thermocouple, over-temp, stalled control loop. */
+void safety_tick(void);
+
 #ifdef __cplusplus
 }
 #endif
